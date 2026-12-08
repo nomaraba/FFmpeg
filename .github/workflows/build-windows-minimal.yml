@@ -12,6 +12,7 @@ jobs:
   build:
     name: Build ffmpeg.exe (minimal static)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout FFmpeg
@@ -20,19 +21,26 @@ jobs:
           fetch-depth: 1
 
       - name: Install cross-compile toolchain
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-mingw-w64-x86-64 \
-            g++-mingw-w64-x86-64 \
-            binutils-mingw-w64-x86-64 \
-            nasm \
-            pkg-config \
-            cmake \
-            meson \
-            ninja-build \
-            ca-certificates \
-            git
+          set -euo pipefail
+          pkgs=()
+          command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || pkgs+=(gcc-mingw-w64-x86-64)
+          command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 || pkgs+=(g++-mingw-w64-x86-64)
+          command -v x86_64-w64-mingw32-ar >/dev/null 2>&1 || pkgs+=(binutils-mingw-w64-x86-64)
+          command -v nasm >/dev/null 2>&1 || pkgs+=(nasm)
+          command -v pkg-config >/dev/null 2>&1 || pkgs+=(pkg-config)
+          command -v cmake >/dev/null 2>&1 || pkgs+=(cmake)
+          command -v meson >/dev/null 2>&1 || pkgs+=(meson)
+          command -v ninja >/dev/null 2>&1 || pkgs+=(ninja-build)
+          echo "Missing packages: ${pkgs[*]:-none}"
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            sudo -E apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+            sudo -E apt-get install -y --no-install-recommends \
+              -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
+              "${pkgs[@]}"
+          fi
 
       - name: Build static dependencies (zlib, dav1d, libwebp)
         shell: bash
