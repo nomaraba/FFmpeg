@@ -1,0 +1,447 @@
+name: Build Minimal FFmpeg (Windows & Linux x64)
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/build-minimal.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build ffmpeg-windows-amd64.exe (static)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout FFmpeg
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_call' && 'master' || github.sha }}
+          fetch-depth: 1
+
+      - name: Install MinGW cross-compile toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkgs=()
+          command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || pkgs+=(gcc-mingw-w64-x86-64)
+          command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 || pkgs+=(g++-mingw-w64-x86-64)
+          command -v x86_64-w64-mingw32-ar >/dev/null 2>&1 || pkgs+=(binutils-mingw-w64-x86-64)
+          for cmd in nasm pkg-config cmake meson ninja; do
+            if ! command -v "${cmd}" >/dev/null 2>&1; then
+              if [ "${cmd}" = "ninja" ]; then pkgs+=(ninja-build); else pkgs+=("${cmd}"); fi
+            fi
+          done
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            sudo -E apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+            sudo -E apt-get install -y --no-install-recommends \
+              -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
+              "${pkgs[@]}"
+          fi
+
+      - name: Build static Windows dependencies (zlib, dav1d, libwebp)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="${GITHUB_WORKSPACE}/deps-win"
+          mkdir -p "${PREFIX}"
+
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git /tmp/zlib-win
+          pushd /tmp/zlib-win
+          CHOST=x86_64-w64-mingw32 \
+          CC=x86_64-w64-mingw32-gcc \
+          AR=x86_64-w64-mingw32-ar \
+          RANLIB=x86_64-w64-mingw32-ranlib \
+            ./configure --prefix="${PREFIX}" --static
+          make -j"$(nproc)"
+          make install
+          popd
+
+          git clone --depth 1 --branch 1.5.1 https://github.com/videolan/dav1d.git /tmp/dav1d-win
+          cat <<'EOF' > /tmp/mingw-cross.txt
+          [binaries]
+          c = 'x86_64-w64-mingw32-gcc'
+          cpp = 'x86_64-w64-mingw32-g++'
+          ar = 'x86_64-w64-mingw32-ar'
+          strip = 'x86_64-w64-mingw32-strip'
+          windres = 'x86_64-w64-mingw32-windres'
+          nasm = 'nasm'
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'x86_64'
+          cpu = 'x86_64'
+          endian = 'little'
+          EOF
+
+          meson setup /tmp/dav1d-win-build /tmp/dav1d-win \
+            --cross-file /tmp/mingw-cross.txt \
+            --prefix="${PREFIX}" \
+            --libdir=lib \
+            --default-library=static \
+            --buildtype=release \
+            -Denable_tools=false \
+            -Denable_tests=false \
+            -Denable_examples=false
+          ninja -C /tmp/dav1d-win-build
+          ninja -C /tmp/dav1d-win-build install
+
+          git clone --depth 1 --branch v1.5.0 https://github.com/webmproject/libwebp.git /tmp/libwebp-win
+          cmake -S /tmp/libwebp-win -B /tmp/libwebp-win-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+            -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
+            -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DWEBP_BUILD_ANIM_UTILS=OFF \
+            -DWEBP_BUILD_CWEBP=OFF \
+            -DWEBP_BUILD_DWEBP=OFF \
+            -DWEBP_BUILD_GIF2WEBP=OFF \
+            -DWEBP_BUILD_IMG2WEBP=OFF \
+            -DWEBP_BUILD_VWEBP=OFF \
+            -DWEBP_BUILD_WEBPINFO=OFF \
+            -DWEBP_BUILD_WEBPMUX=OFF \
+            -DWEBP_BUILD_EXTRAS=OFF \
+            -DWEBP_BUILD_LIBWEBPMUX=ON
+          cmake --build /tmp/libwebp-win-build
+          cmake --install /tmp/libwebp-win-build
+
+      - name: Configure and build static Windows FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="${GITHUB_WORKSPACE}/deps-win"
+          OUT="${GITHUB_WORKSPACE}/out-win"
+          export PKG_CONFIG_LIBDIR="${PREFIX}/lib/pkgconfig"
+
+          ./configure \
+            --arch=x86_64 \
+            --target-os=mingw32 \
+            --cross-prefix=x86_64-w64-mingw32- \
+            --pkg-config=pkg-config \
+            --pkg-config-flags="--static" \
+            --prefix="${OUT}" \
+            --extra-cflags="-I${PREFIX}/include -O2" \
+            --extra-ldflags="-L${PREFIX}/lib -static" \
+            --enable-static \
+            --disable-shared \
+            --disable-everything \
+            --disable-doc \
+            --disable-htmlpages \
+            --disable-manpages \
+            --disable-podpages \
+            --disable-txtpages \
+            --disable-ffplay \
+            --disable-ffprobe \
+            --disable-network \
+            --disable-autodetect \
+            --enable-zlib \
+            --enable-libdav1d \
+            --enable-libwebp \
+            --enable-protocol=file,pipe \
+            --enable-demuxer=mov,matroska,gif,apng,image2,image2pipe,image_gif_pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,webp_anim,rawvideo \
+            --enable-muxer=webp,rawvideo,null \
+            --enable-decoder=h264,hevc,vp8,vp9,libdav1d,gif,webp,webp_anim,png,apng,mjpeg,rawvideo \
+            --enable-encoder=libwebp,libwebp_anim,rawvideo \
+            --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,null \
+            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim
+
+          make -j"$(nproc)"
+          make install
+          x86_64-w64-mingw32-strip "${OUT}/bin/ffmpeg.exe"
+          mv "${OUT}/bin/ffmpeg.exe" "${OUT}/bin/ffmpeg-windows-amd64.exe"
+          ls -lh "${OUT}/bin/ffmpeg-windows-amd64.exe"
+          x86_64-w64-mingw32-objdump -p "${OUT}/bin/ffmpeg-windows-amd64.exe" | grep "DLL Name:"
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-windows-amd64
+          path: out-win/bin/ffmpeg-windows-amd64.exe
+          if-no-file-s-found: error
+
+  build-linux:
+    name: Build ffmpeg-linux-amd64 (musl static)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout FFmpeg
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_call' && 'master' || github.sha }}
+          fetch-depth: 1
+
+      - name: Install musl static build toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkgs=()
+          command -v musl-gcc >/dev/null 2>&1 || pkgs+=(musl-tools)
+          for cmd in nasm pkg-config cmake meson ninja file; do
+            if ! command -v "${cmd}" >/dev/null 2>&1; then
+              if [ "${cmd}" = "ninja" ]; then pkgs+=(ninja-build); else pkgs+=("${cmd}"); fi
+            fi
+          done
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            sudo -E apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+            sudo -E apt-get install -y --no-install-recommends \
+              -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
+              "${pkgs[@]}"
+          fi
+
+      - name: Build static Linux dependencies with musl (zlib, dav1d, libwebp)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="${GITHUB_WORKSPACE}/deps-linux"
+          mkdir -p "${PREFIX}"
+
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git /tmp/zlib-linux
+          pushd /tmp/zlib-linux
+          CC=musl-gcc ./configure --prefix="${PREFIX}" --static
+          make -j"$(nproc)"
+          make install
+          popd
+
+          git clone --depth 1 --branch 1.5.1 https://github.com/videolan/dav1d.git /tmp/dav1d-linux
+          cat <<'EOF' > /tmp/musl-native.txt
+          [binaries]
+          c = 'musl-gcc'
+          ar = 'ar'
+          strip = 'strip'
+          nasm = 'nasm'
+          EOF
+
+          meson setup /tmp/dav1d-linux-build /tmp/dav1d-linux \
+            --native-file /tmp/musl-native.txt \
+            --prefix="${PREFIX}" \
+            --libdir=lib \
+            --default-library=static \
+            --buildtype=release \
+            -Denable_tools=false \
+            -Denable_tests=false \
+            -Denable_examples=false
+          ninja -C /tmp/dav1d-linux-build
+          ninja -C /tmp/dav1d-linux-build install
+
+          git clone --depth 1 --branch v1.5.0 https://github.com/webmproject/libwebp.git /tmp/libwebp-linux
+          cmake -S /tmp/libwebp-linux -B /tmp/libwebp-linux-build -G Ninja \
+            -DCMAKE_C_COMPILER=musl-gcc \
+            -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DWEBP_BUILD_ANIM_UTILS=OFF \
+            -DWEBP_BUILD_CWEBP=OFF \
+            -DWEBP_BUILD_DWEBP=OFF \
+            -DWEBP_BUILD_GIF2WEBP=OFF \
+            -DWEBP_BUILD_IMG2WEBP=OFF \
+            -DWEBP_BUILD_VWEBP=OFF \
+            -DWEBP_BUILD_WEBPINFO=OFF \
+            -DWEBP_BUILD_WEBPMUX=OFF \
+            -DWEBP_BUILD_EXTRAS=OFF \
+            -DWEBP_BUILD_LIBWEBPMUX=ON
+          cmake --build /tmp/libwebp-linux-build
+          cmake --install /tmp/libwebp-linux-build
+
+      - name: Configure and build static Linux FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="${GITHUB_WORKSPACE}/deps-linux"
+          OUT="${GITHUB_WORKSPACE}/out-linux"
+          export PKG_CONFIG_LIBDIR="${PREFIX}/lib/pkgconfig"
+
+          ./configure \
+            --arch=x86_64 \
+            --target-os=linux \
+            --cc=musl-gcc \
+            --pkg-config=pkg-config \
+            --pkg-config-flags="--static" \
+            --prefix="${OUT}" \
+            --extra-cflags="-I${PREFIX}/include -O2" \
+            --extra-ldflags="-L${PREFIX}/lib -static" \
+            --enable-static \
+            --disable-shared \
+            --disable-everything \
+            --disable-doc \
+            --disable-htmlpages \
+            --disable-manpages \
+            --disable-podpages \
+            --disable-txtpages \
+            --disable-ffplay \
+            --disable-ffprobe \
+            --disable-network \
+            --disable-autodetect \
+            --enable-zlib \
+            --enable-libdav1d \
+            --enable-libwebp \
+            --enable-protocol=file,pipe \
+            --enable-demuxer=mov,matroska,gif,apng,image2,image2pipe,image_gif_pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,webp_anim,rawvideo \
+            --enable-muxer=webp,rawvideo,null \
+            --enable-decoder=h264,hevc,vp8,vp9,libdav1d,gif,webp,webp_anim,png,apng,mjpeg,rawvideo \
+            --enable-encoder=libwebp,libwebp_anim,rawvideo \
+            --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,null \
+            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim
+
+          make -j"$(nproc)"
+          make install
+          strip "${OUT}/bin/ffmpeg"
+          mv "${OUT}/bin/ffmpeg" "${OUT}/bin/ffmpeg-linux-amd64"
+          ls -lh "${OUT}/bin/ffmpeg-linux-amd64"
+          file "${OUT}/bin/ffmpeg-linux-amd64"
+          file "${OUT}/bin/ffmpeg-linux-amd64" | grep -q "statically linked"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-linux-amd64
+          path: out-linux/bin/ffmpeg-linux-amd64
+          if-no-file-s-found: error
+
+  verify-windows:
+    name: Smoke-test Windows binary
+    needs: build-windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Download Windows binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-windows-amd64
+          path: bin
+
+      - name: Verify version and animated WebP encode
+        shell: pwsh
+        run: |
+          $ffmpeg = ".\bin\ffmpeg-windows-amd64.exe"
+          Get-Item $ffmpeg | Select-Object Name, Length
+          & $ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ffmpeg -hide_banner -decoders
+          & $ffmpeg -hide_banner -encoders
+
+          $raw = New-Object byte[] (2 * 16 * 16 * 4)
+          for ($i = 0; $i -lt (16 * 16); $i++) {
+            $off = $i * 4
+            $raw[$off] = 255; $raw[$off + 3] = 255
+          }
+          for ($i = 0; $i -lt (16 * 16); $i++) {
+            $off = (16 * 16 * 4) + ($i * 4)
+            $raw[$off + 2] = 255; $raw[$off + 3] = 255
+          }
+          [System.IO.File]::WriteAllBytes("raw.rgba", $raw)
+          & $ffmpeg -y -v error -f rawvideo -pix_fmt rgba -s 16x16 -r 10 -i raw.rgba -c:v libwebp_anim -loop 0 out.webp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = [System.IO.File]::ReadAllBytes("out.webp")
+          $header = [System.Text.Encoding]::ASCII.GetString($out, 0, 4) + [System.Text.Encoding]::ASCII.GetString($out, 8, 4)
+          Write-Host "out.webp bytes=$($out.Length) header=$header"
+          if ($header -ne "RIFFWEBP" -or $out.Length -lt 40) {
+            throw "Unexpected WebP output"
+          }
+
+  verify-linux:
+    name: Smoke-test Linux binary
+    needs: build-linux
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Linux binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-linux-amd64
+          path: bin
+
+      - name: Verify static ELF and animated WebP encode
+        shell: bash
+        run: |
+          set -euo pipefail
+          FFMPEG="./bin/ffmpeg-linux-amd64"
+          chmod +x "${FFMPEG}"
+          ls -lh "${FFMPEG}"
+          file "${FFMPEG}"
+          file "${FFMPEG}" | grep -q "statically linked"
+          "${FFMPEG}" -version
+          "${FFMPEG}" -hide_banner -decoders
+          "${FFMPEG}" -hide_banner -encoders
+
+          python3 -c '
+          f1 = bytes([255, 0, 0, 255]) * (16 * 16)
+          f2 = bytes([0, 0, 255, 255]) * (16 * 16)
+          open("raw.rgba", "wb").write(f1 + f2)
+          '
+          "${FFMPEG}" -y -v error -f rawvideo -pix_fmt rgba -s 16x16 -r 10 -i raw.rgba -c:v libwebp_anim -loop 0 out.webp
+          python3 -c '
+          data = open("out.webp", "rb").read()
+          assert data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 40, len(data)
+          print(f"out.webp bytes={len(data)} header=RIFFWEBP")
+          '
+
+  release:
+    name: Publish minimal FFmpeg release
+    needs: [verify-windows, verify-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout FFmpeg metadata
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_call' && 'master' || github.sha }}
+          fetch-depth: 1
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FFMPEG_VER=$(tr -d '[:space:]' < RELEASE | sed 's/\.git$//')
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          TAG="ffmpeg-${FFMPEG_VER}-min-${SHORT_SHA}"
+          TITLE="ffmpeg ${FFMPEG_VER}-min-${SHORT_SHA}"
+
+          mkdir -p upload
+          cp dist/ffmpeg-windows-amd64/ffmpeg-windows-amd64.exe upload/
+          cp dist/ffmpeg-linux-amd64/ffmpeg-linux-amd64 upload/
+          (cd upload && sha256sum ffmpeg-windows-amd64.exe ffmpeg-linux-amd64 > SHA256SUMS.txt)
+
+          NOTES=$(cat <<EOF
+          Automated minimal static FFmpeg build from commit \`${SHORT_SHA}\`.
+
+          Assets:
+          - \`ffmpeg-windows-amd64.exe\` (MinGW-w64 static x64)
+          - \`ffmpeg-linux-amd64\` (musl static x64)
+          - \`SHA256SUMS.txt\`
+          EOF
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" upload/ffmpeg-windows-amd64.exe upload/ffmpeg-linux-amd64 upload/SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" \
+              upload/ffmpeg-windows-amd64.exe \
+              upload/ffmpeg-linux-amd64 \
+              upload/SHA256SUMS.txt \
+              --title "${TITLE}" \
+              --notes "${NOTES}" \
+              --latest
+          fi

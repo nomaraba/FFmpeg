@@ -1,0 +1,40 @@
+name: Sync Upstream FFmpeg
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 0"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Sync master with upstream FFmpeg/FFmpeg
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.merge.outputs.synced }}
+    steps:
+      - name: Merge upstream into master
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BEFORE=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq '.object.sha')
+          echo "Before sync: ${BEFORE}"
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/merge-upstream" -f branch=master
+          AFTER=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq '.object.sha')
+          echo "After sync: ${AFTER}"
+          if [ "${BEFORE}" != "${AFTER}" ]; then
+            echo "synced=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "synced=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  build-release:
+    needs: sync
+    if: needs.sync.outputs.synced == 'true'
+    uses: ./.github/workflows/build-minimal.yml
+    permissions:
+      contents: write
