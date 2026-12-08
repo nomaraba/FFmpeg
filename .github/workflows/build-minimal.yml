@@ -46,7 +46,7 @@ jobs:
               "${pkgs[@]}"
           fi
 
-      - name: Build static Windows dependencies (zlib, dav1d, libwebp)
+      - name: Build static Windows dependencies (zlib, dav1d, libwebp, lame, opus)
         shell: bash
         run: |
           set -euo pipefail
@@ -115,6 +115,34 @@ jobs:
           cmake --build /tmp/libwebp-win-build
           cmake --install /tmp/libwebp-win-build
 
+          curl -fsSL -o /tmp/lame.tar.gz https://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz
+          tar -xzf /tmp/lame.tar.gz -C /tmp
+          pushd /tmp/lame-3.100
+          CC=x86_64-w64-mingw32-gcc \
+          AR=x86_64-w64-mingw32-ar \
+          RANLIB=x86_64-w64-mingw32-ranlib \
+          CFLAGS="-O2" \
+            ./configure --host=x86_64-w64-mingw32 --prefix="${PREFIX}" --enable-static --disable-shared --disable-frontend --disable-gtktest --disable-decoder
+          make -j"$(nproc)"
+          make install
+          popd
+          rm -rf /tmp/lame-3.100 /tmp/lame.tar.gz
+
+          git clone --depth 1 --branch v1.5.2 https://github.com/xiph/opus.git /tmp/opus-win
+          cmake -S /tmp/opus-win -B /tmp/opus-win-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+            -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DOPUS_BUILD_TESTING=OFF \
+            -DOPUS_BUILD_PROGRAMS=OFF \
+            -DOPUS_BUILD_SHARED_LIBRARY=OFF \
+            -DOPUS_STACK_PROTECTOR=OFF
+          cmake --build /tmp/opus-win-build
+          cmake --install /tmp/opus-win-build
+
       - name: Configure and build static Windows FFmpeg
         shell: bash
         run: |
@@ -147,14 +175,16 @@ jobs:
             --enable-zlib \
             --enable-libdav1d \
             --enable-libwebp \
+            --enable-libmp3lame \
+            --enable-libopus \
             --enable-protocol=file,pipe \
-            --enable-demuxer=mov,matroska,gif,apng,image2,image2pipe,image_gif_pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,webp_anim,rawvideo \
-            --enable-muxer=webp,rawvideo,null \
-            --enable-decoder=h264,hevc,vp8,vp9,libdav1d,gif,webp,webp_anim,png,apng,mjpeg,rawvideo \
-            --enable-encoder=libwebp,libwebp_anim,rawvideo \
-            --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg \
-            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,null \
-            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim
+            --enable-demuxer=mov,matroska,gif,apng,image2,image2pipe,image_gif_pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,webp_anim,rawvideo,mp3,ogg,aac,flac,wav,pcm_s16le,mpegts \
+            --enable-muxer=webp,rawvideo,null,mp4,ipod,mp3,ogg,opus,matroska,webm,adts,flac,wav \
+            --enable-decoder=h264,hevc,vp8,vp9,libdav1d,gif,webp,webp_anim,png,apng,mjpeg,rawvideo,aac,aac_latm,mp3,mp3float,opus,libopus,vorbis,flac,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,pcm_mulaw,pcm_alaw \
+            --enable-encoder=libwebp,libwebp_anim,rawvideo,libmp3lame,libopus,aac \
+            --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg,aac,aac_latm,mpegaudio,opus,vorbis,flac \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,aac_adtstoasc,mp3_header_decompress,null \
+            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim,aformat,anull,aresample
 
           make -j"$(nproc)"
           make install
@@ -168,7 +198,7 @@ jobs:
         with:
           name: ffmpeg-windows-amd64
           path: out-win/bin/ffmpeg-windows-amd64.exe
-          if-no-file-s-found: error
+          if-no-files-found: error
 
   build-linux:
     name: Build ffmpeg-linux-amd64 (musl static)
@@ -201,7 +231,7 @@ jobs:
               "${pkgs[@]}"
           fi
 
-      - name: Build static Linux dependencies with musl (zlib, dav1d, libwebp)
+      - name: Build static Linux dependencies with musl (zlib, dav1d, libwebp, lame, opus)
         shell: bash
         run: |
           set -euo pipefail
@@ -256,6 +286,30 @@ jobs:
           cmake --build /tmp/libwebp-linux-build
           cmake --install /tmp/libwebp-linux-build
 
+          curl -fsSL -o /tmp/lame.tar.gz https://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz
+          tar -xzf /tmp/lame.tar.gz -C /tmp
+          pushd /tmp/lame-3.100
+          CC=musl-gcc CFLAGS="-O2" \
+            ./configure --prefix="${PREFIX}" --enable-static --disable-shared --disable-frontend --disable-gtktest --disable-decoder
+          make -j"$(nproc)"
+          make install
+          popd
+          rm -rf /tmp/lame-3.100 /tmp/lame.tar.gz
+
+          git clone --depth 1 --branch v1.5.2 https://github.com/xiph/opus.git /tmp/opus-linux
+          cmake -S /tmp/opus-linux -B /tmp/opus-linux-build -G Ninja \
+            -DCMAKE_C_COMPILER=musl-gcc \
+            -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DOPUS_BUILD_TESTING=OFF \
+            -DOPUS_BUILD_PROGRAMS=OFF \
+            -DOPUS_BUILD_SHARED_LIBRARY=OFF \
+            -DOPUS_STACK_PROTECTOR=OFF
+          cmake --build /tmp/opus-linux-build
+          cmake --install /tmp/opus-linux-build
+
       - name: Configure and build static Linux FFmpeg
         shell: bash
         run: |
@@ -288,14 +342,16 @@ jobs:
             --enable-zlib \
             --enable-libdav1d \
             --enable-libwebp \
+            --enable-libmp3lame \
+            --enable-libopus \
             --enable-protocol=file,pipe \
-            --enable-demuxer=mov,matroska,gif,apng,image2,image2pipe,image_gif_pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,webp_anim,rawvideo \
-            --enable-muxer=webp,rawvideo,null \
-            --enable-decoder=h264,hevc,vp8,vp9,libdav1d,gif,webp,webp_anim,png,apng,mjpeg,rawvideo \
-            --enable-encoder=libwebp,libwebp_anim,rawvideo \
-            --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg \
-            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,null \
-            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim
+            --enable-demuxer=mov,matroska,gif,apng,image2,image2pipe,image_gif_pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,webp_anim,rawvideo,mp3,ogg,aac,flac,wav,pcm_s16le,mpegts \
+            --enable-muxer=webp,rawvideo,null,mp4,ipod,mp3,ogg,opus,matroska,webm,adts,flac,wav \
+            --enable-decoder=h264,hevc,vp8,vp9,libdav1d,gif,webp,webp_anim,png,apng,mjpeg,rawvideo,aac,aac_latm,mp3,mp3float,opus,libopus,vorbis,flac,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,pcm_mulaw,pcm_alaw \
+            --enable-encoder=libwebp,libwebp_anim,rawvideo,libmp3lame,libopus,aac \
+            --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg,aac,aac_latm,mpegaudio,opus,vorbis,flac \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,aac_adtstoasc,mp3_header_decompress,null \
+            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim,aformat,anull,aresample
 
           make -j"$(nproc)"
           make install
@@ -310,7 +366,7 @@ jobs:
         with:
           name: ffmpeg-linux-amd64
           path: out-linux/bin/ffmpeg-linux-amd64
-          if-no-file-s-found: error
+          if-no-files-found: error
 
   verify-windows:
     name: Smoke-test Windows binary
@@ -353,6 +409,20 @@ jobs:
             throw "Unexpected WebP output"
           }
 
+          [System.IO.File]::WriteAllBytes("raw.pcm", (New-Object byte[] (44100 * 4)))
+          & $ffmpeg -y -v error -f s16le -ar 44100 -ac 2 -i raw.pcm -c:a aac test.m4a
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ffmpeg -y -v error -i test.m4a -vn -c:a copy copy.m4a
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ffmpeg -y -v error -i test.m4a -vn -c:a libmp3lame -q:a 2 out.mp3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ffmpeg -y -v error -i test.m4a -vn -c:a libopus -b:a 96k out.ogg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ogg = [System.IO.File]::ReadAllBytes("out.ogg")
+          if ([System.Text.Encoding]::ASCII.GetString($ogg, 0, 4) -ne "OggS") {
+            throw "Unexpected Ogg Opus output"
+          }
+
   verify-linux:
     name: Smoke-test Linux binary
     needs: build-linux
@@ -388,6 +458,20 @@ jobs:
           data = open("out.webp", "rb").read()
           assert data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 40, len(data)
           print(f"out.webp bytes={len(data)} header=RIFFWEBP")
+          '
+
+          python3 -c 'open("raw.pcm", "wb").write(bytes(44100 * 4))'
+          "${FFMPEG}" -y -v error -f s16le -ar 44100 -ac 2 -i raw.pcm -c:a aac test.m4a
+          "${FFMPEG}" -y -v error -i test.m4a -vn -c:a copy copy.m4a
+          "${FFMPEG}" -y -v error -i test.m4a -vn -c:a libmp3lame -q:a 2 out.mp3
+          "${FFMPEG}" -y -v error -i test.m4a -vn -c:a libopus -b:a 96k out.ogg
+          python3 -c '
+          for fn, magic in [("copy.m4a", None), ("out.mp3", None), ("out.ogg", b"OggS")]:
+              d = open(fn, "rb").read()
+              assert len(d) > 64, fn
+              if magic:
+                  assert d.startswith(magic), fn
+              print(f"{fn} bytes={len(d)}")
           '
 
   release:
