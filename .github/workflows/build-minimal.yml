@@ -184,7 +184,7 @@ jobs:
             --enable-encoder=libwebp,libwebp_anim,rawvideo,libmp3lame,libopus,aac \
             --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg,aac,aac_latm,mpegaudio,opus,vorbis,flac \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,aac_adtstoasc,mp3_header_decompress,null \
-            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim,aformat,anull,aresample
+            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim,aformat,anull,aresample,atempo,asetrate,aecho
 
           make -j"$(nproc)"
           make install
@@ -351,7 +351,7 @@ jobs:
             --enable-encoder=libwebp,libwebp_anim,rawvideo,libmp3lame,libopus,aac \
             --enable-parser=h264,hevc,vp8,vp9,av1,gif,webp,png,mjpeg,aac,aac_latm,mpegaudio,opus,vorbis,flac \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,aac_adtstoasc,mp3_header_decompress,null \
-            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim,aformat,anull,aresample
+            --enable-filter=fps,scale,format,null,transpose,vflip,hflip,setpts,trim,aformat,anull,aresample,atempo,asetrate,aecho
 
           make -j"$(nproc)"
           make install
@@ -418,6 +418,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $ffmpeg -y -v error -i test.m4a -vn -c:a libopus -b:a 96k out.ogg
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ffmpeg -y -v error -i test.m4a -vn -af atempo=0.5 -c:a libmp3lame -q:a 2 tempo.mp3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ffmpeg -y -v error -i test.m4a -vn -af "asetrate=35280,aresample=44100,aecho=0.8:0.9:200:0.3" -c:a libmp3lame -q:a 2 slowed.mp3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ogg = [System.IO.File]::ReadAllBytes("out.ogg")
           if ([System.Text.Encoding]::ASCII.GetString($ogg, 0, 4) -ne "OggS") {
             throw "Unexpected Ogg Opus output"
@@ -465,8 +469,10 @@ jobs:
           "${FFMPEG}" -y -v error -i test.m4a -vn -c:a copy copy.m4a
           "${FFMPEG}" -y -v error -i test.m4a -vn -c:a libmp3lame -q:a 2 out.mp3
           "${FFMPEG}" -y -v error -i test.m4a -vn -c:a libopus -b:a 96k out.ogg
+          "${FFMPEG}" -y -v error -i test.m4a -vn -af atempo=0.5 -c:a libmp3lame -q:a 2 tempo.mp3
+          "${FFMPEG}" -y -v error -i test.m4a -vn -af "asetrate=35280,aresample=44100,aecho=0.8:0.9:200:0.3" -c:a libmp3lame -q:a 2 slowed.mp3
           python3 -c '
-          for fn, magic in [("copy.m4a", None), ("out.mp3", None), ("out.ogg", b"OggS")]:
+          for fn, magic in [("copy.m4a", None), ("out.mp3", None), ("out.ogg", b"OggS"), ("tempo.mp3", None), ("slowed.mp3", None)]:
               d = open(fn, "rb").read()
               assert len(d) > 64, fn
               if magic:
